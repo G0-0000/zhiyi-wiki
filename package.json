@@ -1,0 +1,13 @@
+{
+  "name": "zhiyi-wiki",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "probe": "bun scripts/probe.ts",
+    "scan": "bun scripts/scan.ts",
+    "dedup": "bun scripts/dedup.ts",
+    "index": "bun scripts/index.ts",
+    "test": "bun test scripts/"
+  }
+}

@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "updated_at": "2026-12-10T13:08:00Z",
+  "exclude_paths": [
+    "backend/localai/",
+    "infra/milvus/",
+    "infra/headroom/",
+    "infra/orca/",
+    "plugin/oh-my-opencode-slim/",
+    "plugin/pi-cache-optimizer/",
+    "extracts/",
+    "infra/gbrain/index.md",
+    "infra/gbrain/getting-started/",
+    "infra/gbrain/help/",
+    "infra/gbrain/reference/commands.md",
+    "infra/gbrain/reference/configuration.md",
+    "infra/gbrain/reference/dashboard.md",
+    "infra/gbrain/reference/tools.md",
+    "infra/gbrain/reference/tui-sidebar.md",
+    "decision/laya-multilingual-t10.md",
+    "plugin/pi-subagents/capability-ceiling-advertised.md",
+    "plugin/pi-subagents/0701-upgrade-review.md",
+    "backend/gbrain/health-score-指标溯源.md",
+    "infra/gbrain/b01-gbrain-datascience.md",
+    "infra/gbrain/architecture/KEY_FILES.md"
+  ],
+  "case_collision": {
+    "mode": "prefer_uppercase"
+  },
+  "language_dedup": {
+    "mode": "priority_fallback",
+    "priority": ["en", "zh"],
+    "drop_others": true,
+    "keep_unmarked": true
+  },
+  "project_scope": {
+    "mode": "cards_plus_general",
+    "candidate_mode": "general",
+    "promoted_candidates": [],
+    "general_project_id": "_general",
+    "general_dirs": ["bench/", "exp/", "decision/", "articles/"],
+    "unmapped_action": "exclude"
+  },
+  "doc_types": {
+    "rules": [
+      { "type": "changelog", "match": ["**/changelog/**", "**/CHANGELOG.md", "**/changelog.md"] },
+      { "type": "upgrade", "match": ["**/*upgrade*.md", "**/*release*.md"] },
+      { "type": "benchmark", "match": ["bench/**", "backend/strata/docs/DETAILS.md"] },
+      { "type": "experiment", "match": ["exp/**"] },
+      { "type": "decision", "match": ["decision/**"] },
+      { "type": "research", "match": ["articles/**"] },
+      { "type": "atom", "match": ["atoms/**"] }
+    ],
+    "actions": {
+      "tech": "index_full",
+      "benchmark": "digest",
+      "experiment": "digest",
+      "decision": "digest",
+      "research": "digest",
+      "upgrade": "digest",
+      "changelog": "exclude",
+      "atom": "exclude"
+    }
+  },
+  "size_guard": {
+    "max_doc_bytes": 150000,
+    "oversize_action": "review"
+  },
+  "content_dedup": {
+    "enabled": true,
+    "strip_frontmatter": true,
+    "exact_same_project_action": "auto_dedup",
+    "exact_cross_project_action": "review",
+    "fuzzy_enabled": true,
+    "min_norm_bytes": 300,
+    "simhash_max_hamming": 10,
+    "jaccard_threshold": 0.80,
+    "containment_threshold": 0.90,
+    "fuzzy_action": "review",
+    "ignore_pairs": [
+      ["backend/llama.cpp/docs/multimodal/minicpmo2.6.md", "backend/llama.cpp/docs/multimodal/minicpmv2.6.md"],
+      ["backend/llama.cpp/docs/multimodal/minicpmo4.0.md", "backend/llama.cpp/docs/multimodal/minicpmv4.0.md"],
+      ["backend/llama.cpp/docs/multimodal/minicpmv2.5.md", "backend/llama.cpp/docs/multimodal/minicpmv4.5.md"],
+      ["backend/llama.cpp/docs/multimodal/minicpmo2.6.md", "backend/llama.cpp/docs/multimodal/minicpmo4.0.md"],
+      ["backend/llama.cpp/docs/multimodal/minicpmv4.0.md", "backend/llama.cpp/docs/multimodal/minicpmv4.5.md"],
+      ["backend/llama.cpp/docs/multimodal/minicpmo4.0.md", "backend/llama.cpp/docs/multimodal/minicpmv2.6.md"],
+      ["backend/llama.cpp/docs/multimodal/minicpmo4.0.md", "backend/llama.cpp/docs/multimodal/minicpmv4.5.md"],
+      ["backend/llama.cpp/docs/multimodal/minicpmo4.0.md", "backend/llama.cpp/docs/multimodal/minicpmv2.5.md"],
+      ["backend/llama.cpp/docs/multimodal/minicpmv2.5.md", "backend/llama.cpp/docs/multimodal/minicpmv2.6.md"],
+      ["backend/llama.cpp/docs/multimodal/minicpmv2.6.md", "backend/llama.cpp/docs/multimodal/minicpmv4.0.md"],
+      ["backend/llama.cpp/docs/multimodal/minicpmv2.6.md", "backend/llama.cpp/docs/multimodal/minicpmv4.5.md"],
+      ["backend/llama.cpp/docs/multimodal/minicpmo2.6.md", "backend/llama.cpp/docs/multimodal/minicpmv4.0.md"],
+      ["backend/llama.cpp/docs/multimodal/minicpmv2.5.md", "backend/llama.cpp/docs/multimodal/minicpmv4.0.md"],
+      ["backend/llama.cpp/docs/multimodal/minicpmo2.6.md", "backend/llama.cpp/docs/multimodal/minicpmv4.5.md"],
+      ["backend/llama.cpp/docs/multimodal/minicpmo2.6.md", "backend/llama.cpp/docs/multimodal/minicpmv2.5.md"]
+    ]
+  },
+  "reuse_hint": {
+    "import_existing_temp_cache": true
+  }
+}
