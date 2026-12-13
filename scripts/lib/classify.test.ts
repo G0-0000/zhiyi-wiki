@@ -7,6 +7,7 @@ import {
   parseLanguageInfo,
   resolveCaseCollisions,
   resolveLanguageDedup,
+  resolveLocaleTag,
 } from "./classify";
 import { validatePolicy, type CuratorPolicy } from "./policy";
 import type { GitEntry, ProjectCardMeta } from "./workspace";
@@ -157,6 +158,45 @@ describe("parseLanguageInfo & inferContentLanguage", () => {
     expect(en.clusterKey).toBe(zh.clusterKey);
   });
 
+  test("detects xx-YY region and script subtags the locale map never listed", () => {
+    expect(parseLanguageInfo("infra/9router/i18n/README.id-ID.md")).toEqual({
+      lang: "id",
+      rawTag: "id-ID",
+      clusterKey: "infra/9router/readme.md",
+      pattern: "file_suffix",
+    });
+    expect(parseLanguageInfo("infra/9router/i18n/README.ja-JP.md")).toEqual({
+      lang: "ja",
+      rawTag: "ja-JP",
+      clusterKey: "infra/9router/readme.md",
+      pattern: "file_suffix",
+    });
+    expect(parseLanguageInfo("docs/README_ko_KR.md")).toEqual({
+      lang: "ko",
+      rawTag: "ko_KR",
+      clusterKey: "docs/readme.md",
+      pattern: "file_suffix",
+    });
+    expect(parseLanguageInfo("docs/guide.zh-Hant.md").lang).toBe("zh");
+    expect(parseLanguageInfo("infra/app/gitbook/fr-FR/faq.md")).toEqual({
+      lang: "fr",
+      rawTag: "fr-FR",
+      clusterKey: "infra/app/gitbook/<lang>/faq.md",
+      pattern: "dir_segment",
+    });
+  });
+
+  test("rejects unknown or ambiguous tags instead of guessing a language", () => {
+    for (const tag of ["de-en", "op", "token", "zz-QQ"]) {
+      expect(resolveLocaleTag(tag)).toBeUndefined();
+    }
+    for (const p of ["docs/user_id.md", "docs/no-op.md", "docs/id-token.md"]) {
+      const info = parseLanguageInfo(p);
+      expect(info.lang).toBeNull();
+      expect(info.pattern).toBe("unmarked");
+    }
+  });
+
   test("does not false-positive on langchain, tilelang, or -language.md", () => {
     for (const p of [
       "atoms/2026-07-27/langchain-wraps-vllm.md",
@@ -183,6 +223,8 @@ describe("resolveLanguageDedup", () => {
     entry("infra/9router/README.zh-CN.md"),
     entry("infra/9router/i18n/README.fa_IR.md"),
     entry("infra/9router/i18n/README.es.md"),
+    entry("infra/9router/i18n/README.id-ID.md"),
+    entry("infra/9router/i18n/README.ja-JP.md"),
     entry("infra/9router/gitbook/en/faq.md"),
     entry("infra/9router/gitbook/zh-CN/faq.md"),
     entry("concepts/ideas/kimi-cli.zh.md"),
@@ -207,6 +249,8 @@ describe("resolveLanguageDedup", () => {
       "infra/9router/gitbook/zh-CN/faq.md",
       "infra/9router/i18n/README.es.md",
       "infra/9router/i18n/README.fa_IR.md",
+      "infra/9router/i18n/README.id-ID.md",
+      "infra/9router/i18n/README.ja-JP.md",
       "infra/orca/README.fr.md",
     ]);
   });

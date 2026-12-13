@@ -8,6 +8,7 @@
     "scan": "bun scripts/scan.ts",
     "dedup": "bun scripts/dedup.ts",
     "index": "bun scripts/index.ts",
+    "ontology": "bun scripts/ontology-sync.ts",
     "test": "bun test scripts/"
   }
 }

@@ -202,7 +202,35 @@ export interface LanguageInfo {
 }
 
 const UNDERSCORE_LOCALE_RE =
-  /^(.+?)_(zh[-_](?:cn|tw|hk|hans|hant)|pt[-_](?:br|pt)|fa[-_]ir|en[-_](?:us|gb)|cn|zh|en|ja|ko|fr|de|es|ru|pt|vi|fa)$/i;
+  /^(.+?)_([a-z]{2}[-_](?:[a-z]{2}|hans|hant)|cn|zh|en|ja|ko|fr|de|es|ru|pt|vi|fa)$/i;
+
+/** ISO 3166-1 alpha-2 region subtags accepted after a primary language code. */
+const ISO_REGION_SUBTAGS = new Set([
+  "ae", "ar", "at", "au", "be", "bg", "br", "by", "ca", "ch", "cl", "cn", "co",
+  "cz", "de", "dk", "eg", "es", "fi", "fr", "gb", "gr", "hk", "hu", "id", "ie",
+  "il", "in", "ir", "is", "it", "jp", "kp", "kr", "kz", "lu", "mo", "mx", "my",
+  "nl", "no", "nz", "pe", "ph", "pl", "pt", "ro", "ru", "sa", "se", "sg", "sk",
+  "th", "tr", "tw", "ua", "uk", "us", "vn", "za",
+]);
+
+/**
+ * Resolve one locale tag (dot suffix, underscore suffix or directory segment).
+ * Bare and compound tags from `LOCALE_MAP` win; otherwise a `xx-YY` tag
+ * resolves to its primary language when `YY` is a known ISO region or a
+ * BCP-47 script subtag.
+ */
+export function resolveLocaleTag(rawTag: string): string | undefined {
+  const key = rawTag.toLowerCase().replace(/_/g, "-");
+  if (key === "cn") return "zh";
+  const direct = LOCALE_MAP[key] ?? LOCALE_MAP[rawTag.toLowerCase()];
+  if (direct) return direct;
+  const match = /^([a-z]{2})-(?:([a-z]{2})|(hans|hant))$/.exec(key);
+  if (!match) return undefined;
+  const primary = LOCALE_MAP[match[1]!];
+  if (!primary) return undefined;
+  if (match[3]) return primary;
+  return ISO_REGION_SUBTAGS.has(match[2]!) ? primary : undefined;
+}
 
 export function parseLanguageInfo(relPath: string): LanguageInfo {
   const parts = relPath.split("/");
@@ -214,8 +242,7 @@ export function parseLanguageInfo(relPath: string): LanguageInfo {
   const dotIdx = stem.lastIndexOf(".");
   if (dotIdx > 0) {
     const rawTag = stem.slice(dotIdx + 1);
-    const key = rawTag.toLowerCase();
-    const mapped = key === "cn" ? "zh" : LOCALE_MAP[key];
+    const mapped = resolveLocaleTag(rawTag);
     if (mapped) {
       const baseStem = stem.slice(0, dotIdx);
       const cleanedDirs = dirParts.filter((seg) => !TRANSLATION_DIRS.has(seg.toLowerCase()));
@@ -234,8 +261,7 @@ export function parseLanguageInfo(relPath: string): LanguageInfo {
   if (underscoreMatch) {
     const baseStem = underscoreMatch[1]!;
     const rawTag = underscoreMatch[2]!;
-    const key = rawTag.toLowerCase().replace(/_/g, "-");
-    const mapped = key === "cn" ? "zh" : LOCALE_MAP[key] ?? LOCALE_MAP[rawTag.toLowerCase()];
+    const mapped = resolveLocaleTag(rawTag);
     if (mapped) {
       const cleanedDirs = dirParts.filter((seg) => !TRANSLATION_DIRS.has(seg.toLowerCase()));
       const clusterParts = [...cleanedDirs, `${baseStem}.md`];
@@ -251,7 +277,7 @@ export function parseLanguageInfo(relPath: string): LanguageInfo {
   // 2. Directory segment locale (e.g. infra/9router/gitbook/zh-CN/faq.md)
   for (let i = dirParts.length - 1; i >= 0; i--) {
     const seg = dirParts[i]!;
-    const mapped = LOCALE_MAP[seg.toLowerCase()];
+    const mapped = resolveLocaleTag(seg);
     if (mapped) {
       const normalizedDirs = dirParts.map((d, idx) => (idx === i ? "<lang>" : d.toLowerCase()));
       return {
