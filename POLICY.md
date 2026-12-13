@@ -1,6 +1,6 @@
 # Wiki Curation Policy (`zhiyi-wiki`)
 
-生效时间：`2026-12-10T13:08:00Z`（由 `grill-me` Round 1 + Round 2 访谈及复核纠偏确立，机器可读版见 [policy.json](./policy.json)）。
+生效时间：`2026-12-12T22:32:00Z`（由 `grill-me` Round 1 + Round 2 访谈及复核纠偏确立，后续增量补充排除项，机器可读版见 [policy.json](./policy.json)）。
 
 ## 已确认决策（Q1–Q8）
 
@@ -21,3 +21,7 @@
 - **补收某未归类目录**：在 `project_scope.general_dirs` 增加目录前缀（如 `"models/"`），或在 `magic-context/assets/wiki/PROJECT-CARDS.md` 新建正式项目卡（后续配合 M4 联动）。
 - **处置 `dedup` 报告的重复项**：确认要丢弃的误归档副本，把精确相对路径加入 `exclude_paths`；确认只是共用模板、内容独立的正当文档对，把 `[pathA, pathB]` 加入 `content_dedup.ignore_pairs`。
 - **验证修改**：改完 `policy.json` 后运行 `bun run dedup` 与 `bun run scan` 查看分桶预览。
+
+## 策略变更记录
+
+- `2026-12-12`：追加排除 15 篇 `<80t` vLLM 空壳/社区/模板文档（11 篇 MkDocs `--8<--` CLI argparse 空桩：`backend/vllm/cli/bench/sweep/`、`latency.md`、`serve.md`、`throughput.md`、`chat.md`、`complete.md`、`run-batch.md`、`cli/serve.md`；3 篇 `backend/vllm/community/` 社区页；1 篇 `**/*.template.md` 命中 `device.template.md`），保留唯一技术信息文档 `backend/vllm/models/extensions/fastsafetensor.md` 与 `backend/vllm/deployment/frameworks/modal.md`。

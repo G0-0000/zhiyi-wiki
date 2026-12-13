@@ -49,7 +49,7 @@ import {
 import { analyzeFullRepo } from "./scan";
 
 const DEFAULT_RUNS_DIR = "/home/g0/wiki-segmentation-tmp/runs";
-const DEFAULT_MAX_SPAN_TOKENS = 1000;
+const DEFAULT_MAX_SPAN_TOKENS = 800;
 
 interface ParsedCli {
   subcommand: string;

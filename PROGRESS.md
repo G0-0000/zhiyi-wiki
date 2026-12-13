@@ -1,15 +1,16 @@
 # zhiyi-wiki Progress & Handoff
 
-> 最后更新：2026-12-12（方案 A 正式建库完成并已切流上线）
+> 最后更新：2026-12-13（`<80t` 小碎片局部重切 + 15 篇 vLLM 空壳排除 + `lumberchunker.py` 解析/切分内核升级完成并已重建切流）
 
 ## 1. 当前线上基线
 
-- **线上现役索引库**：`/home/g0/.local/share/cortexkit/magic-context/wiki-search.db`（`146.6 MB`，`schema=1`，`lexical_version=unicode61-cjk-bigram-v1`）
-  - 规模：**973 篇 `index_full` 文档 / 8,841 条分片 / 8,841 条 2560 维向量 / 37 个项目**
-  - 源码对齐：`HEAD 95af4ed75fa0`（`/home/g0/wiki-sources`），策略指纹 `policy=f7c012fc15bf`
-  - 分片质量体检（2026-12-12）：字节连续性 0 异常、向量 0 NaN/零范数；Token 分布 `p50=304`、`p90=543`、`p99=981`、`max=3071`（`≤500t` 占 87.15%，`≤1000t` 占 99.20%，`>3072t` 为 0）
+- **线上现役索引库**：`/home/g0/.local/share/cortexkit/magic-context/wiki-search.db`（`136.3 MB`，`schema=1`，`lexical_version=unicode61-cjk-bigram-v1`）
+  - 规模：**958 篇 `index_full` 文档 / 8,544 条分片 / 8,544 条 2560 维向量 / 37 个项目**
+  - 源码对齐：`HEAD 95af4ed75fa0`（`/home/g0/wiki-sources`），策略指纹 `policy=baf8d197e331`
+  - 分片质量体检（2026-12-13）：字节连续性 0 异常、向量 0 NaN/零范数、多片 `<80t` 碎片 **0 个**（仅保留 2 篇单片段极短技术文 `modal.md` `66t` 与 `fastsafetensor.md` `78t`）；Token 分布 `min=66`、`p50=320`、`p90=535`、`p99=907`、`max=3068`（`≤500t` 占 87.63%，`≤1000t` 占 99.52%，`>3072t` 为 0）
 - **切流配置与回滚备份**：
   - 现役配置：`~/.config/cortexkit/magic-context.jsonc`（`wiki.index_path` 已指向 `wiki-search.db`）
+  - 重建备份：`/home/g0/.local/share/cortexkit/magic-context/wiki-search.db.bak`（`139.8 MB`，本次 `reset --backup` 自动备份）
   - 配置备份：`~/.config/cortexkit/magic-context.jsonc.bak.20261212-150500`
   - 旧库备份：`/home/g0/.local/share/cortexkit/magic-context/wiki-search-v2.db`（404 篇 / 5,907 片 / 13 项目，原样保留）
 - **分片缓存**：`/home/g0/.local/share/cortexkit/magic-context/wiki-index-cache/shards/lumberchunker-v1/`（1,048 个内容寻址 `.jsonl` 文件）
@@ -28,10 +29,11 @@
 - **M3 + 方案 A（索引内核、历史复用与正式切流）**：
   - `scripts/lib/index-db.ts`（SQLite schema / CJK bigram FTS5 / CRUD / 校验 / PID 锁 / 临时副本原子切换 / 复用读取）
   - `scripts/lib/runtime-bridge.ts`（无密钥泄露加载 `magic-context` 配置与 embedding provider，沿用配置中的 `wiki.embedding_model_id`）
-  - `scripts/lumberchunker.py`（单次加载 GGUF tokenizer、`--batch-jsonl`、`--dry-run-count`、`--resplit-jsonl` + `--max-span-tokens 1000` 局部重切、`HARD_MAX_SHARD_TOKENS = 3072` 两级兜底切分）
+  - `scripts/lumberchunker.py`（单次加载 GGUF tokenizer、`--batch-jsonl`、`--dry-run-count`、`--resplit-jsonl` + `--max-span-tokens` / `--min-span-tokens` 局部窗口重切、Markdown 结构单元绑定 + 引用围栏/GFM 短表格分隔符修复 + `MIN_SHARD_TOKENS = 80` 防孤片护栏 + 均衡 `HARD_MAX_SHARD_TOKENS = 800` 硬上限 + 越界边界夹紧兜底）
   - `scripts/lib/chunker.ts`（内容寻址缓存、`seedShardCacheFromDb`、`discoverRunsMatches`、`inspectResplitBatch`、`resplitSeedBatch`）
   - `scripts/index.ts`（`status` / `reset` / `sync` / `upsert` / `remove` / `seed-runs`）与 `workflows/sync.md`
-- **当前测试基线**：`bun test` **32/32 通过**；`python3 -B -m unittest scripts/test_lumberchunker.py` **11/11 通过**。
+  - **2026-12-13 质量专项清理**：排除 15 篇 vLLM `<80t` 空壳/社区/模板文档（`973 → 958`），并对 281 篇含 `<80t` 多片文档完成局部窗口重切与重建（复用 7,752 个向量，仅重嵌 792 个变动分片），多片 `<80t` 碎片归零。
+- **当前测试基线**：`bun test` **32/32 通过**；`python3 -B -m unittest scripts/test_lumberchunker.py` **23/23 通过**。
 
 ## 3. 待建设里程碑（按需推进）
 
@@ -58,5 +60,5 @@
   - 无索引/库外项目得分阈值（`#12b` LocalAI 问题）。
   - `magic-context` `wiki-hybrid-search.ts:321-324` 的 `selectCoreResults` 轻微置顶偏差（`0.03` core 命中可能排在 `0.80` 融合命中前）。
 - **可选微调（不阻断使用）**：
-  - 全库有 48 篇文档含 71 个 `1001–3072t` 超大不可分单块（长列表/代码块/评测表）；若想更细，可调低 `HARD_MAX_SHARD_TOKENS` 并只重刷这 48 篇缓存（0 LLM）。
-  - 全库有 61 个 `<20t` 碎片（含若干 1-token 独立 `'---\n\n'` 分隔线），后续可在 `lumberchunker.py` 的 `paragraphs()` 中将独立水平线并入相邻段落。
+  - `<20t` / `<80t` 多片小碎片已清零；15 篇 vLLM 空壳/模板文档已由 `policy.json` 排除。
+  - 全库尚余 **29 篇**文档含 **41 个** `1001–3068t` 历史大块（或按 `800t` 口径为 140 篇 189 块），均已由新版 `lumberchunker.py`（`HARD_MAX_SHARD_TOKENS = 800`）在代码层面根治；若需存量也统一收紧，可按 `--resplit-jsonl --max-span-tokens 800` 补跑这批存量文档。

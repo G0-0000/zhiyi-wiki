@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updated_at": "2026-12-10T13:08:00Z",
+  "updated_at": "2026-12-12T22:32:00Z",
   "exclude_paths": [
     "backend/localai/",
     "infra/milvus/",
@@ -22,7 +22,17 @@
     "plugin/pi-subagents/0701-upgrade-review.md",
     "backend/gbrain/health-score-指标溯源.md",
     "infra/gbrain/b01-gbrain-datascience.md",
-    "infra/gbrain/architecture/KEY_FILES.md"
+    "infra/gbrain/architecture/KEY_FILES.md",
+    "backend/vllm/cli/bench/sweep/",
+    "backend/vllm/cli/bench/latency.md",
+    "backend/vllm/cli/bench/serve.md",
+    "backend/vllm/cli/bench/throughput.md",
+    "backend/vllm/cli/chat.md",
+    "backend/vllm/cli/complete.md",
+    "backend/vllm/cli/run-batch.md",
+    "backend/vllm/cli/serve.md",
+    "backend/vllm/community/",
+    "**/*.template.md"
   ],
   "case_collision": {
     "mode": "prefer_uppercase"

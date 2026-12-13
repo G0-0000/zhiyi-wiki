@@ -388,7 +388,7 @@ export function countTokensBatch(
 
 export function inspectResplitBatch(
   jobs: ReadonlyArray<ResplitInspectJob>,
-  maxSpanTokens = 1000,
+  maxSpanTokens = 800,
 ): ResplitInspectItem[] {
   if (jobs.length === 0) return [];
   if (!Number.isSafeInteger(maxSpanTokens) || maxSpanTokens <= 0) {
@@ -526,7 +526,7 @@ export async function resplitSeedBatch(
   },
 ): Promise<ResplitProgressEvent[]> {
   if (jobs.length === 0) return [];
-  const maxSpanTokens = opts.maxSpanTokens ?? 1000;
+  const maxSpanTokens = opts.maxSpanTokens ?? 800;
   if (!Number.isSafeInteger(maxSpanTokens) || maxSpanTokens <= 0) {
     throw new Error(`maxSpanTokens must be a positive integer (got ${maxSpanTokens})`);
   }
