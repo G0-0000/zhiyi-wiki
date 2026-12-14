@@ -913,7 +913,7 @@ async function cmdRemove(ws: WorkspaceConfig, cli: ParsedCli) {
   console.log(`DB Stats : ${dbStats.docs} docs, ${dbStats.shards} shards, ${dbStats.vectors} vectors`);
   if (cli.project) {
     console.log(
-      `Note     : If retiring "${cli.project}" permanently, also update magic-context/assets/wiki/PROJECT-CARDS.md, runtime-context.json, and rebuild the Strata KV slot (M4).`,
+      `Note     : If retiring "${cli.project}" permanently, also drop its project card via "bun run ontology -- remove-card ${cli.project}" (M4).`,
     );
   }
 }

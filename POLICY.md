@@ -18,7 +18,7 @@
 ## 日常微调方法
 
 - **把某个不常用项目升级为独立项目**：将该项目 `id` 添加到 `policy.json` 的 `project_scope.promoted_candidates`。
-- **补收某未归类目录**：在 `project_scope.general_dirs` 增加目录前缀（如 `"models/"`），或在 `magic-context/assets/wiki/PROJECT-CARDS.md` 新建正式项目卡（后续配合 M4 联动）。
+- **补收某未归类目录**：在 `project_scope.general_dirs` 增加目录前缀（如 `"models/"`），或用 `bun run ontology -- new-project <id>`（或 `add-card --file`）在 `cache/ontology/PROJECT-CARDS.md` 新建正式项目卡并联动三层。
 - **处置 `dedup` 报告的重复项**：确认要丢弃的误归档副本，把精确相对路径加入 `exclude_paths`；确认只是共用模板、内容独立的正当文档对，把 `[pathA, pathB]` 加入 `content_dedup.ignore_pairs`。
 - **验证修改**：改完 `policy.json` 后运行 `bun run dedup` 与 `bun run scan` 查看分桶预览。
 

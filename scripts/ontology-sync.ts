@@ -6,6 +6,7 @@ import {
   atomicWriteText,
   cleanProjectFromPolicy,
   countSourceRootMatches,
+  defaultSourceRootForProject,
   demoteInPolicy,
   loadPluginOntologyBridge,
   ontologyPaths,
@@ -13,10 +14,14 @@ import {
   promoteInPolicy,
   readText,
   removeCardSectionFromMarkdown,
+  renderProjectCardMarkdown,
+  scaffoldManagedProjectSource,
   setCardStatusInMarkdown,
   type OntologyBridge,
+  type WikiCategory,
 } from "./lib/ontology";
 import { readDbDocInventory } from "./lib/index-db";
+import { snapshotLocalCacheRepo } from "./lib/chunker";
 import { loadPolicy, type CuratorPolicy } from "./lib/policy";
 import {
   listMarkdownBlobs,
@@ -41,6 +46,15 @@ interface Cli {
   forceSlot: boolean;
   excludeRoots: boolean;
   policyPath: string;
+  name?: string;
+  category?: string;
+  summary?: string;
+  status?: "candidate" | "verified";
+  from?: string;
+  aliases: string[];
+  roots: string[];
+  scaffold: boolean;
+  promote: boolean;
 }
 
 function parseCli(argv: readonly string[]): Cli {
@@ -55,16 +69,36 @@ function parseCli(argv: readonly string[]): Cli {
     forceSlot: false,
     excludeRoots: false,
     policyPath: join(WORKSPACE_ROOT, "policy.json"),
+    aliases: [],
+    roots: [],
+    scaffold: false,
+    promote: false,
   };
   const positional: string[] = [];
+  const valueFlags: Record<string, (value: string) => void> = {
+    "--file": (value) => (cli.file = value),
+    "--policy": (value) => (cli.policyPath = resolve(value)),
+    "--name": (value) => (cli.name = value),
+    "--category": (value) => (cli.category = value),
+    "--summary": (value) => (cli.summary = value),
+    "--from": (value) => (cli.from = value),
+    "--alias": (value) => cli.aliases.push(value),
+    "--root": (value) => cli.roots.push(value),
+    "--status": (value) => {
+      if (value !== "candidate" && value !== "verified") {
+        throw new Error('--status must be "candidate" or "verified"');
+      }
+      cli.status = value;
+    },
+  };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
-    if (arg === "--file" || arg === "--policy") {
+    const applyValue = valueFlags[arg];
+    if (applyValue) {
       const value = argv[i + 1];
       if (!value) throw new Error(`${arg} requires a value`);
-      if (arg === "--file") cli.file = value;
-      else cli.policyPath = resolve(value);
+      applyValue(value);
       i++;
       continue;
     }
@@ -76,6 +110,8 @@ function parseCli(argv: readonly string[]): Cli {
     else if (arg === "--no-backup") cli.noBackup = true;
     else if (arg === "--force-slot") cli.forceSlot = true;
     else if (arg === "--exclude-roots") cli.excludeRoots = true;
+    else if (arg === "--scaffold") cli.scaffold = true;
+    else if (arg === "--promote") cli.promote = true;
     else if (arg.startsWith("--")) throw new Error(`unknown option ${arg}`);
     else positional.push(arg);
   }
@@ -273,7 +309,8 @@ async function cmdStatus(ws: WorkspaceConfig, cli: Cli): Promise<void> {
   console.log("=== zhiyi-wiki ontology status ===");
   console.log(`Source repo : ${ws.source_repo} @ ${evaluation.head.slice(0, 12)} [${ws.source_mode}]`);
   console.log("");
-  console.log("-- L2 Ontology (assets/wiki) --");
+  console.log("-- L2 Ontology --");
+  console.log(`Ontology dir: ${ws.ontology_dir}`);
   console.log(
     `Cards       : ${ontology.cards.total} (verified=${ontology.cards.verified}, candidate=${ontology.cards.candidate})`,
   );
@@ -331,6 +368,19 @@ async function runIndexSync(cli: Cli): Promise<void> {
   }
 }
 
+/** Commit the production ontology files into the cache dir's local-only Git repo. */
+function trySnapshotOntologyCache(ws: WorkspaceConfig, message: string): void {
+  try {
+    const snapshot = snapshotLocalCacheRepo(ws.cache_dir, message, "ontology");
+    if (snapshot.status === "committed") {
+      console.log(`[L2] Cache Snap: committed ${snapshot.commit} (${snapshot.changedFiles} file(s))`);
+    }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    console.warn(`[L2] Cache Snap: skipped (${reason})`);
+  }
+}
+
 /** Stage 1 + 2 + 3: projection, optional slot rebuild, then the index sync. */
 async function syncLayers(
   ws: WorkspaceConfig,
@@ -346,6 +396,9 @@ async function syncLayers(
   console.log(`[L2] runtime-context.json: ${changed ? "drifted -> rewriting" : "in-sync"}`);
   if (changed && !cli.dryRun) {
     await bridge.writeRuntimeContextFile(paths.runtimeContext, rendered, { force: true });
+  }
+  if (!cli.dryRun && (ontologyMutated || changed)) {
+    trySnapshotOntologyCache(ws, `ontology: ${cli.subcommand} ${cli.projectId ?? ""}`.trim());
   }
 
   await runIndexSync(cli);
@@ -421,14 +474,22 @@ async function cmdDemote(ws: WorkspaceConfig, cli: Cli): Promise<void> {
   await syncLayers(ws, bridge, cli, false);
 }
 
-async function cmdAddCard(ws: WorkspaceConfig, cli: Cli): Promise<void> {
-  if (!cli.file) throw new Error("add-card requires --file <path>");
-  const bridge = await loadPluginOntologyBridge(ws);
+interface AppendOptions {
+  promote?: boolean;
+  /** Files a managed scaffold would create; suppresses the 0-match warning in dry runs. */
+  plannedFiles?: number;
+}
+
+/** Append one card, validate the projection, optionally promote, then sync all three layers. */
+async function applyAppendedCard(
+  ws: WorkspaceConfig,
+  bridge: OntologyBridge,
+  cli: Cli,
+  cardMarkdown: string,
+  options: AppendOptions = {},
+): Promise<void> {
   const paths = ontologyPaths(ws);
-  const appended = appendCardSectionToMarkdown(
-    readText(paths.cards),
-    readFileSync(resolve(cli.file), "utf8"),
-  );
+  const appended = appendCardSectionToMarkdown(readText(paths.cards), cardMarkdown);
 
   const context = bridge.buildRuntimeContextFromMarkdown(
     readText(paths.categories),
@@ -440,14 +501,115 @@ async function cmdAddCard(ws: WorkspaceConfig, cli: Cli): Promise<void> {
   const section = parseCardSections(appended.updatedMarkdown).find(
     (candidate) => candidate.id === appended.cardId,
   )!;
-  const matches = countSourceRootMatches(ws.source_repo, section.source_roots);
+  const matches =
+    cli.dryRun && options.plannedFiles !== undefined
+      ? options.plannedFiles
+      : countSourceRootMatches(ws.source_repo, section.source_roots);
   console.log(`added card ${appended.cardId} ("${appended.heading}")`);
   console.log(`source_roots select ${matches} tracked Markdown file(s)`);
-  if (matches === 0) {
+  if (options.plannedFiles !== undefined && cli.dryRun) {
+    console.log(`would scaffold ${options.plannedFiles} Markdown file(s) (dry-run)`);
+  } else if (matches === 0) {
     console.log("WARNING: this card selects no tracked Markdown; check source_roots");
   }
-  if (!cli.dryRun) atomicWriteText(paths.cards, appended.updatedMarkdown);
+
+  let promoted: CuratorPolicy | undefined;
+  if (options.promote && section.status === "candidate") {
+    const knownCards = [...loadProjectCards(ws.ontology_dir), section];
+    const result = promoteInPolicy(loadPolicy(cli.policyPath), section.id, knownCards);
+    console.log(
+      result.changed
+        ? `${section.id}: added to policy.json promoted_candidates`
+        : `${section.id}: already routed independently; policy unchanged`,
+    );
+    promoted = result.changed ? result.policy : undefined;
+  }
+
+  if (!cli.dryRun) {
+    atomicWriteText(paths.cards, appended.updatedMarkdown);
+    if (promoted) writePolicy(cli, promoted);
+  } else {
+    console.log(
+      "[L2] dry-run: PROJECT-CARDS.md not written, so these docs still route via unmapped_action",
+    );
+  }
   await syncLayers(ws, bridge, cli, true);
+}
+
+async function cmdAddCard(ws: WorkspaceConfig, cli: Cli): Promise<void> {
+  if (!cli.file) throw new Error("add-card requires --file <path>");
+  const bridge = await loadPluginOntologyBridge(ws);
+  await applyAppendedCard(ws, bridge, cli, readFileSync(resolve(cli.file), "utf8"), {
+    promote: cli.promote,
+  });
+}
+
+async function cmdNewProject(ws: WorkspaceConfig, cli: Cli): Promise<void> {
+  const fromFile = cli.file
+    ? parseCardSections(readFileSync(resolve(cli.file), "utf8"))
+    : undefined;
+  if (fromFile && fromFile.length !== 1) {
+    throw new Error(`--file must contain exactly one card (found ${fromFile.length})`);
+  }
+  const fileCard = fromFile?.[0];
+  if (fileCard && cli.projectId && cli.projectId !== fileCard.id) {
+    throw new Error(`--file card id "${fileCard.id}" does not match argument "${cli.projectId}"`);
+  }
+
+  const projectId = cli.projectId ?? fileCard?.id;
+  if (!projectId) throw new Error("new-project requires a <project-id> or --file <draft.md>");
+  cli.projectId = projectId;
+
+  const plannedRoots = cli.roots.length > 0 ? cli.roots : [];
+  const needsRender = !fileCard;
+  if (needsRender) {
+    if (!cli.name) throw new Error("new-project requires --name (or --file <draft.md>)");
+    if (!cli.category) throw new Error("new-project requires --category (or --file <draft.md>)");
+    if (!cli.summary) throw new Error("new-project requires --summary (or --file <draft.md>)");
+    if (plannedRoots.length === 0) {
+      plannedRoots.push(defaultSourceRootForProject(cli.category, projectId));
+    }
+  }
+
+  const sourceRoots = fileCard ? fileCard.source_roots : plannedRoots;
+  const sourceRootDir = sourceRoots.find((root) => root.endsWith("/"));
+  let plannedFiles: number | undefined;
+  if (cli.from || cli.scaffold) {
+    if (!sourceRootDir) {
+      throw new Error("--from/--scaffold needs a directory source_root ending with /");
+    }
+    // Runs before the card is written, so an external-readonly repo fails with zero side effects.
+    const scaffold = scaffoldManagedProjectSource(ws, {
+      projectId,
+      name: cli.name ?? fileCard?.name ?? projectId,
+      summary: cli.summary ?? "",
+      rootDir: sourceRootDir,
+      fromDir: cli.from,
+      dryRun: cli.dryRun,
+    });
+    console.log(
+      `[L0] ${scaffold.committed ? `scaffolded ${scaffold.rootDir} (${scaffold.commit})` : `would scaffold ${scaffold.rootDir}`}: ${scaffold.files.join(", ")}`,
+    );
+    plannedFiles = scaffold.files.length;
+  }
+
+  const cardMarkdown = fileCard
+    ? readFileSync(resolve(cli.file!), "utf8")
+    : renderProjectCardMarkdown({
+        id: projectId,
+        name: cli.name!,
+        category: cli.category as WikiCategory,
+        summary: cli.summary!,
+        aliases: cli.aliases,
+        source_roots: plannedRoots,
+        status: cli.status ?? "candidate",
+      });
+
+  const bridge = await loadPluginOntologyBridge(ws);
+  await applyAppendedCard(ws, bridge, cli, cardMarkdown, {
+    promote: cli.promote,
+    plannedFiles,
+  });
 }
 
 async function cmdRemoveCard(ws: WorkspaceConfig, cli: Cli): Promise<void> {
@@ -497,13 +659,15 @@ async function main(): Promise<void> {
       return cmdDemote(ws, cli);
     case "add-card":
       return cmdAddCard(ws, cli);
+    case "new-project":
+      return cmdNewProject(ws, cli);
     case "remove-card":
       return cmdRemoveCard(ws, cli);
     case "sync":
       return syncLayers(ws, await loadPluginOntologyBridge(ws), cli, false);
     default:
       throw new Error(
-        `unknown subcommand "${cli.subcommand}" (expected status|promote|demote|add-card|remove-card|sync)`,
+        `unknown subcommand "${cli.subcommand}" (expected status|promote|demote|add-card|new-project|remove-card|sync)`,
       );
   }
 }

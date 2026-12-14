@@ -1,10 +1,21 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { validatePolicy, type CuratorPolicy } from "./policy";
 import type { ProjectCardMeta, WorkspaceConfig } from "./workspace";
 import { globToRegExp } from "./classify";
-import { listMarkdownBlobs } from "./workspace";
+import { assertWritableSourceRepo, getHeadCommit, gitRun, listMarkdownBlobs } from "./workspace";
+import * as builder from "./build-wiki-runtime-context";
 
 const FENCE_OPEN = "```yaml";
 const FENCE_CLOSE = "```";
@@ -402,27 +413,35 @@ export interface OntologyBridge {
 }
 
 /**
- * Bind the `magic-context` plugin's own ontology builder and slot health code
- * instead of reimplementing either contract here. The bridge never reads or
- * prints credentials: slot resets resolve them inside the plugin.
+ * Bind the plugin's slot health code and this workspace's own runtime-context
+ * builder. The bridge never reads or prints credentials: slot resets resolve them
+ * inside the plugin.
  */
 export async function loadPluginOntologyBridge(ws: WorkspaceConfig): Promise<OntologyBridge> {
-  const builderPath = join(ws.plugin_repo, "packages/plugin/scripts/build-wiki-runtime-context.ts");
   const healthPath = join(ws.plugin_repo, "packages/plugin/src/tools/ctx-search/wiki-cache-health.ts");
-  for (const path of [builderPath, healthPath]) {
-    if (!existsSync(path)) {
-      throw new Error(`magic-context bridge module is missing: ${path}`);
-    }
+  if (!existsSync(healthPath)) {
+    throw new Error(`magic-context bridge module is missing: ${healthPath}`);
   }
-  const builder = (await import(builderPath)) as Omit<
-    OntologyBridge,
-    "getWikiCacheHealth" | "resetWikiCache"
-  >;
   const health = (await import(healthPath)) as Pick<
     OntologyBridge,
     "getWikiCacheHealth" | "resetWikiCache"
   >;
-  return { ...builder, ...health };
+  return {
+    buildRuntimeContextFromMarkdown: builder.buildRuntimeContextFromMarkdown,
+    deriveExpectedCounts: builder.deriveExpectedCounts,
+    renderRuntimeContextText: (context) =>
+      builder.renderRuntimeContextText(context as builder.WikiRuntimeContext),
+    validateCounts: (context, expected) =>
+      builder.validateCounts(
+        context as builder.WikiRuntimeContext,
+        expected as Partial<builder.RuntimeCounts>,
+      ),
+    validateRuntimeContext: (context) =>
+      builder.validateRuntimeContext(context as builder.WikiRuntimeContext),
+    writeRuntimeContextFile: (target, text, options) =>
+      builder.writeRuntimeContextFile(target, text, options),
+    ...health,
+  };
 }
 
 export function readText(filePath: string): string {
@@ -435,5 +454,277 @@ export function ontologyPaths(ws: WorkspaceConfig) {
     cards: join(ws.ontology_dir, "PROJECT-CARDS.md"),
     relationships: join(ws.ontology_dir, "PROJECT-RELATIONSHIPS.md"),
     runtimeContext: join(ws.ontology_dir, "runtime-context.json"),
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * new-project: category -> source directory convention, card rendering,
+ * and (managed workspaces only) source scaffolding.
+ * ------------------------------------------------------------------ */
+
+/** Standard source directory per category, matching the existing Wiki layout. */
+export const CATEGORY_ROOT_DIRS = {
+  agents: "agent",
+  models: "models",
+  inference: "backend",
+  services: "infra",
+  extensions: "plugin",
+} as const;
+
+export type WikiCategory = keyof typeof CATEGORY_ROOT_DIRS;
+
+const PROJECT_ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
+
+export function defaultSourceRootForProject(category: string, projectId: string): string {
+  if (!Object.hasOwn(CATEGORY_ROOT_DIRS, category)) {
+    throw new Error(
+      `unknown category "${category}"; expected ${Object.keys(CATEGORY_ROOT_DIRS).join(", ")}`,
+    );
+  }
+  if (!PROJECT_ID_RE.test(projectId)) {
+    throw new Error(`invalid project id "${projectId}"; expected ${PROJECT_ID_RE}`);
+  }
+  return `${CATEGORY_ROOT_DIRS[category as WikiCategory]}/${projectId}/`;
+}
+
+const YAML_RESERVED = /^(?:true|false|null|yes|no|on|off|~)$/i;
+const YAML_NUMERIC = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/;
+const YAML_UNSAFE_START = /^[-?:,[\]{}#&*!|>'"%@`]/;
+
+/** Quote only what a YAML reader could otherwise misread (JSON strings are valid YAML). */
+function yamlScalar(value: string): string {
+  const trimmed = value.trim();
+  if (
+    trimmed === "" ||
+    trimmed !== value ||
+    YAML_RESERVED.test(trimmed) ||
+    YAML_NUMERIC.test(trimmed) ||
+    /[:#\n\r\t"']/.test(value) ||
+    YAML_UNSAFE_START.test(value)
+  ) {
+    return JSON.stringify(value);
+  }
+  return value;
+}
+
+function yamlList(field: string, items: readonly string[], indent = ""): string[] {
+  if (items.length === 0) return [`${indent}${field}: []`];
+  return [`${indent}${field}:`, ...items.map((item) => `${indent}  - ${yamlScalar(item)}`)];
+}
+
+export interface NewProjectTerm {
+  name: string;
+  kind: string;
+  project?: string;
+  aliases?: readonly string[];
+  evidence: string;
+  status?: "verified" | "candidate";
+}
+
+export interface NewProjectCardInput {
+  id: string;
+  name: string;
+  category: WikiCategory;
+  summary: string;
+  aliases?: readonly string[];
+  source_roots: readonly string[];
+  representative_docs?: readonly string[];
+  terms?: readonly NewProjectTerm[];
+  status?: "candidate" | "verified";
+  evidence?: {
+    identity?: readonly string[];
+    summary?: readonly string[];
+    aliases?: readonly string[];
+    category?: readonly string[];
+  };
+  notes?: readonly string[];
+}
+
+/** Render one reviewed card block and prove it parses before returning it. */
+export function renderProjectCardMarkdown(input: NewProjectCardInput): string {
+  const id = input.id.trim();
+  const name = input.name.trim();
+  const summary = input.summary.trim();
+  if (id === "" || name === "") throw new Error("a new card needs a non-empty id and name");
+  if (!Object.hasOwn(CATEGORY_ROOT_DIRS, input.category)) {
+    throw new Error(`unknown category "${input.category}"`);
+  }
+  if (summary === "") throw new Error("a new card needs a non-empty summary");
+  if (input.source_roots.length === 0) {
+    throw new Error("a new card needs at least one source_root");
+  }
+
+  const lines = [`## ${name}`, "", FENCE_OPEN];
+  lines.push(
+    `id: ${yamlScalar(id)}`,
+    `name: ${yamlScalar(name)}`,
+    `category: ${yamlScalar(input.category)}`,
+    `summary: ${yamlScalar(summary)}`,
+  );
+  lines.push(...yamlList("aliases", input.aliases ?? []));
+  lines.push(...yamlList("source_roots", input.source_roots));
+  if (input.representative_docs && input.representative_docs.length > 0) {
+    lines.push(...yamlList("representative_docs", input.representative_docs));
+  }
+
+  if (input.terms && input.terms.length > 0) {
+    lines.push("terms:");
+    for (const term of input.terms) {
+      lines.push(
+        `  - name: ${yamlScalar(term.name)}`,
+        `    kind: ${yamlScalar(term.kind)}`,
+        `    project: ${yamlScalar(term.project ?? id)}`,
+      );
+      lines.push(...yamlList("aliases", term.aliases ?? [], "    "));
+      lines.push(
+        `    evidence: ${yamlScalar(term.evidence)}`,
+        `    status: ${yamlScalar(term.status ?? "verified")}`,
+      );
+    }
+  } else {
+    lines.push("terms: []");
+  }
+
+  lines.push(`status: ${yamlScalar(input.status ?? "candidate")}`);
+
+  const evidence = input.evidence;
+  if (evidence && Object.values(evidence).some((items) => (items?.length ?? 0) > 0)) {
+    lines.push("evidence:");
+    for (const [field, items] of Object.entries(evidence)) {
+      if (!items || items.length === 0) continue;
+      lines.push(...yamlList(field, items, "  "));
+    }
+  }
+  lines.push(...yamlList("notes", input.notes ?? []));
+  lines.push(FENCE_CLOSE, "");
+
+  const markdown = lines.join("\n");
+  const parsed = parseCardSections(markdown);
+  if (parsed.length !== 1 || parsed[0]!.id !== id) {
+    throw new Error(`rendered card for "${id}" failed its round-trip parse`);
+  }
+  return markdown;
+}
+
+export interface ScaffoldSourceOptions {
+  projectId: string;
+  name: string;
+  summary: string;
+  rootDir: string;
+  fromDir?: string;
+  dryRun?: boolean;
+}
+
+export interface ScaffoldSourceResult {
+  rootDir: string;
+  targetDir: string;
+  files: string[];
+  committed: boolean;
+  commit?: string;
+}
+
+function gitConfigValue(repo: string, key: string): string {
+  const result = Bun.spawnSync(["git", "--no-replace-objects", "-C", repo, "config", key], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return result.exitCode === 0 ? Buffer.from(result.stdout).toString("utf8").trim() : "";
+}
+
+function collectMarkdownFiles(dir: string): string[] {
+  const found: string[] = [];
+  const walk = (current: string): void => {
+    const entries = readdirSync(current, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    );
+    for (const entry of entries) {
+      const full = join(current, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && /\.md$/i.test(entry.name)) found.push(full);
+    }
+  };
+  walk(dir);
+  return found;
+}
+
+/**
+ * Create a project's source folder inside `source_repo` and commit it locally.
+ * Only `managed` workspaces may do this: an `external-readonly` source repo is
+ * shared with other tooling (gbrain's auto-sync) and is never mutated here.
+ */
+export function scaffoldManagedProjectSource(
+  ws: WorkspaceConfig,
+  options: ScaffoldSourceOptions,
+): ScaffoldSourceResult {
+  assertWritableSourceRepo(ws);
+
+  const rootDir = options.rootDir.endsWith("/") ? options.rootDir : `${options.rootDir}/`;
+  if (isAbsolute(rootDir) || rootDir.split("/").includes("..")) {
+    throw new Error(`rootDir must be a relative path inside source_repo: ${options.rootDir}`);
+  }
+  const repoRoot = resolve(ws.source_repo);
+  const targetDir = resolve(repoRoot, rootDir.replace(/\/$/, ""));
+  const rel = relative(repoRoot, targetDir);
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
+    throw new Error(`rootDir escapes source_repo: ${options.rootDir}`);
+  }
+  if (existsSync(targetDir) && readdirSync(targetDir).length > 0) {
+    throw new Error(`refusing to overwrite non-empty directory ${targetDir}`);
+  }
+  if (!PROJECT_ID_RE.test(options.projectId)) {
+    throw new Error(`invalid project id "${options.projectId}"`);
+  }
+
+  const fromDir = options.fromDir ? resolve(options.fromDir) : undefined;
+  if (fromDir && !(existsSync(fromDir) && statSync(fromDir).isDirectory())) {
+    throw new Error(`--from is not a directory: ${fromDir}`);
+  }
+  const sources = fromDir ? collectMarkdownFiles(fromDir) : [];
+  if (fromDir && sources.length === 0) {
+    throw new Error(`no Markdown files found under ${fromDir}`);
+  }
+
+  const planned = fromDir
+    ? sources.map((file) => ({ source: file, rel: relative(fromDir, file).split(sep).join("/") }))
+    : [{ source: null, rel: "README.md" }];
+  const files = planned.map((item) => `${rootDir}${item.rel}`);
+
+  if (options.dryRun) {
+    return { rootDir, targetDir, files, committed: false };
+  }
+
+  for (const item of planned) {
+    const destination = join(targetDir, item.rel);
+    mkdirSync(dirname(destination), { recursive: true });
+    if (item.source) copyFileSync(item.source, destination);
+    else writeFileSync(destination, `# ${options.name}\n\n${options.summary}\n`, "utf8");
+  }
+
+  gitRun(ws.source_repo, ["add", "--", rootDir]);
+  const identity: string[] = [];
+  if (gitConfigValue(ws.source_repo, "user.name") === "") {
+    identity.push("-c", "user.name=zhiyi-wiki");
+  }
+  if (gitConfigValue(ws.source_repo, "user.email") === "") {
+    identity.push("-c", "user.email=local@zhiyi-wiki");
+  }
+  gitRun(ws.source_repo, [
+    ...identity,
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "-q",
+    "-m",
+    `wiki: add project ${options.projectId}`,
+    "--",
+    rootDir,
+  ]);
+
+  return {
+    rootDir,
+    targetDir,
+    files,
+    committed: true,
+    commit: getHeadCommit(ws.source_repo).slice(0, 12),
   };
 }

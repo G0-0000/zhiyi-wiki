@@ -10,7 +10,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import {
   readReusableShardsFromDb,
   sha256Hex,
@@ -601,29 +601,33 @@ function gitInCache(cacheDir: string, args: string[]): {
 }
 
 /**
- * Commit `cacheDir/shards` into the cache directory's own local-only Git repo.
+ * Commit one subdirectory of the cache directory into its own local-only Git repo.
  *
  * Only ever runs when `cacheDir/.git` exists directly (never lets git walk up
- * into the public parent workspace repo), never pushes, and stages only
- * `shards/` so transient files such as `write.lock` stay out of the history.
+ * into the public parent workspace repo), never pushes, and stages only `subdir`
+ * so transient files such as `write.lock` stay out of the history.
  */
 export function snapshotLocalCacheRepo(
   cacheDir: string,
   message: string,
+  subdir = "shards",
 ): CacheSnapshotResult {
   if (!existsSync(join(cacheDir, ".git"))) {
     return { status: "skipped", reason: "not-a-git-repo" };
   }
-  if (!existsSync(join(cacheDir, "shards"))) return { status: "clean" };
+  if (isAbsolute(subdir) || subdir.split(/[\\/]/).includes("..") || subdir.trim() === "") {
+    throw new Error(`subdir must be a relative path inside cacheDir: ${subdir}`);
+  }
+  if (!existsSync(join(cacheDir, subdir))) return { status: "clean" };
 
-  const dirty = gitInCache(cacheDir, ["status", "--porcelain", "--", "shards"]);
+  const dirty = gitInCache(cacheDir, ["status", "--porcelain", "--", subdir]);
   if (dirty.exitCode !== 0) {
     throw new Error(`git status failed in ${cacheDir}: ${dirty.stderr.trim()}`);
   }
   const changedFiles = dirty.stdout.split("\n").filter((line) => line.trim() !== "").length;
   if (changedFiles === 0) return { status: "clean" };
 
-  const added = gitInCache(cacheDir, ["add", "-A", "--", "shards"]);
+  const added = gitInCache(cacheDir, ["add", "-A", "--", subdir]);
   if (added.exitCode !== 0) {
     throw new Error(`git add failed in ${cacheDir}: ${added.stderr.trim()}`);
   }
@@ -644,7 +648,7 @@ export function snapshotLocalCacheRepo(
     "-m",
     message,
     "--",
-    "shards",
+    subdir,
   ]);
   if (committed.exitCode !== 0) {
     throw new Error(`git commit failed in ${cacheDir}: ${committed.stderr.trim()}`);

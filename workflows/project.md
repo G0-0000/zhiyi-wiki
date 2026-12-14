@@ -2,7 +2,7 @@
 
 当用户提出「新增项目 / 升级候选项目 / 调整项目归属 / 删除或排除项目」时，严格按本流程执行。
 
-本流程联动三层（缺一不可）：**L2 本体（`magic-context/assets/wiki`）→ Strata KV 槽（`wiki.slot`）→ L1 SQLite 派生索引（`wiki-search.db`）**。三者由 `scripts/ontology-sync.ts` 统一驱动，禁止手工分别修改。
+本流程联动三层（缺一不可）：**L2 本体（`workspace.json` 的 `ontology_dir`，现为 `cache/ontology/`）→ Strata KV 槽（`wiki.slot`）→ L1 SQLite 派生索引（`wiki-search.db`）**。三者由 `scripts/ontology-sync.ts` 统一驱动，禁止手工分别修改。
 
 ## Step 0：先查事实（不给用户留查证负担）
 
@@ -33,7 +33,7 @@ bun run ontology -- status --json   # 机器可读
 
 - **Q1 本次要做哪类操作？**（由 Step 0 的真实数字给出候选）
   - A（推荐，当某 candidate 文档量已足够）：`promote <id>` —— 让候选项目独立成 `project`（不再是 `_general`）；
-  - B：`add-card --file <path>` —— 为尚未建卡的真实项目新增项目卡；
+  - B：`new-project` —— 一次性建**新项目**（源目录/文档 + 项目卡 + 三层联动）；已有手写卡时退回 `add-card --file <path>`；
   - C：修改某卡的 `source_roots`（走 `add-card` 同源校验或直接编辑后 `sync`）；
   - D：`remove-card <id>` —— 删除项目卡并按需排除其文档；
   - E：仅 `sync` —— 本体改过、只需重新对齐 KV 槽与索引。
@@ -63,6 +63,14 @@ bun run ontology -- status --json   # 机器可读
 写操作统一走以下命令（先 `--dry-run`）：
 
 ```bash
+# 新建项目：源目录/文档 + 项目卡 + 三层联动（幂等入口）
+#   external-readonly（默认，源仓与他人共享）：只建卡并同步三层，禁止写源仓
+#   managed（源仓归本工作区独占）：可 --scaffold 建空目录，或 --from <dir> 导入 Markdown 并本地提交
+bun run ontology -- new-project <id> --name "<显示名>" --category agents|models|inference|services|extensions \
+  --summary "<一句话>" [--status verified] [--alias <别名>...] [--root <source_root>...] \
+  [--scaffold | --from <dir>] [--promote] --dry-run
+bun run ontology -- new-project <id> --file <reviewed-card.md>   # 已写好卡片：只走 L2/L1/KV
+
 # 候选项目独立成 project（推荐路径，0 重嵌、不刷 KV）
 bun run ontology -- promote <id> --dry-run
 bun run ontology -- promote <id>
@@ -74,13 +82,15 @@ bun run ontology -- promote <id> --verify
 # 撤销独立（回到 _general）
 bun run ontology -- demote <id>
 
-# 新增 / 删除项目卡
+# 已有手写卡：追加 / 删除项目卡
 bun run ontology -- add-card --file <draft.md>
 bun run ontology -- remove-card <id> [--exclude-roots]
 
 # 仅对齐三层（本体改过之后）
 bun run ontology -- sync [--force-slot]
 ```
+
+`new-project` 的 `category` 决定源目录约定（`agents→agent/<id>/`、`models→models/<id>/`、`inference→backend/<id>/`、`services→infra/<id>/`、`extensions→plugin/<id>/`）。
 
 执行后必须复核：
 
@@ -89,7 +99,7 @@ bun run ontology -- status            # 三层均应 [in-sync]，Pending 全 0
 bun run index -- status               # Target DB 文档/分片/向量数与源码 HEAD 对齐
 ```
 
-- **L2 检查**：`runtime-context.json` 为 `[in-sync]`；卡数、term 数与预期一致；无 `No sources`、无 `Conflicts`。
+- **L2 检查**：`runtime-context.json` 为 `[in-sync]`；卡数、term 数与预期一致；无 `No sources`、无 `Conflicts`。本体改动已自动在 `cache/` 纯本地 Git 打快照（`[L2] Cache Snap: committed ...`）。
 - **Strata 检查**：`resetting: false`，且本次确实调用了 `resetWikiCache`（输出出现 `[L2] slot saved: ...`）。若本体投影未变且非 `--force-slot`，脚本会跳过重刷并明确提示——这是预期行为。
 - **L1 检查**：`Pending: unchanged=<全量>, upsert=0, reattribute=0, delete=0`。
-- **回滚**：L1 有 `.bak` 备份；L2 本体文件改动可用 `git diff` 复核（`magic-context` 仓库只推 `fork g0-patched`，绝不推 `origin`）。
+- **回滚**：L1 有 `.bak` 备份。本体改动回滚用 `git -C cache log --oneline -- ontology` 找到上一快照后 `git -C cache checkout <sha> -- ontology`（`magic-context/assets/wiki/` 已只是冻结测试样本，不参与生产回滚）。`scripts/lib/build-wiki-runtime-context.ts` 负责把 `CATEGORIES.md` + `PROJECT-CARDS.md` 编译成 `runtime-context.json`（`magic-context` 仓里的同名文件是临时符号链接，其单测在 `magic-context/packages/plugin` 跑）。

@@ -81,4 +81,28 @@ describe("snapshotLocalCacheRepo", () => {
     expect(git(parent, ["status", "--porcelain"]).trim()).not.toBe("");
     expect(existsSync(join(cacheDir, ".git"))).toBe(false);
   });
+
+  test("commits one named subdir without staging the other", () => {
+    const cacheDir = initRepo(makeTempDir());
+    mkdirSync(join(cacheDir, "ontology"), { recursive: true });
+    writeFileSync(join(cacheDir, "ontology", "PROJECT-CARDS.md"), "# cards\n");
+    writeFileSync(join(cacheDir, "shards", "lumberchunker-v1", "unused.jsonl"), "{}\n");
+    writeFileSync(join(cacheDir, "write.lock"), "{}");
+
+    const result = snapshotLocalCacheRepo(cacheDir, "ontology: test", "ontology");
+    expect(result.status).toBe("committed");
+    if (result.status !== "committed") throw new Error("unreachable");
+    expect(result.changedFiles).toBe(1);
+
+    const tracked = git(cacheDir, ["ls-files"]).split("\n").filter(Boolean);
+    expect(tracked).toEqual(["ontology/PROJECT-CARDS.md"]);
+    expect(snapshotLocalCacheRepo(cacheDir, "again", "ontology")).toEqual({ status: "clean" });
+  });
+
+  test("rejects a subdir that escapes the cache dir", () => {
+    const cacheDir = initRepo(makeTempDir());
+    for (const bad of ["../outside", "/abs", "a/../../b", "  "]) {
+      expect(() => snapshotLocalCacheRepo(cacheDir, "bad", bad)).toThrow(/relative path inside cacheDir/);
+    }
+  });
 });

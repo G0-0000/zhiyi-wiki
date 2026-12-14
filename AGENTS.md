@@ -12,7 +12,7 @@
 | :--- | :--- | :--- | :--- |
 | **L0 源文档** | Wiki 源 Markdown | `workspace.json` 的 `source_repo`（当前 `/home/g0/wiki-sources`） | 独立仓；本工作区在 `external-readonly` 下只读 |
 | **本工作区** | Skill、脚本、workflow、策略 | 本目录 `/home/g0/zhiyi-wiki` | 独立仓（公开），只放工具代码与策略 |
-| **L2 本体** | `PROJECT-CARDS.md`、`runtime-context.json` | `workspace.json` 的 `ontology_dir`（`magic-context/assets/wiki`） | `magic-context` 仓（fork `g0-patched`） |
+| **L2 本体** | `PROJECT-CARDS.md`、`runtime-context.json` 与 11 个 Planner/本体资源 | 本目录 `cache/ontology/`（`workspace.json` 的 `ontology_dir`） | 父仓忽略；`cache/` 内部纯本地 Git |
 | **L1 索引** | `wiki-search.db`、`wiki-search-v2.db` | `target_index_path` / `active_index_path` | **不进任何 Git**（本机构建产物） |
 | **分片缓存** | `cache/shards/lumberchunker-v1/**/*.jsonl` | 本目录 `cache/`（`workspace.json` 的 `cache_dir`） | 父仓 `.gitignore` 忽略；内部独立**纯本地** Git（**无 remote**） |
 
@@ -28,15 +28,17 @@
 
 ### 2. L2 本体目录与 `magic-context` 仓库
 
-- `ontology_dir` 指向 `/home/g0/magic-context/magic-context/assets/wiki`；`PROJECT-CARDS.md` 的 `source_roots` 是项目归属的**唯一权威来源**。
+- `ontology_dir` 指向本目录 `cache/ontology/`，与 `wiki.asset_dir`（`~/.config/cortexkit/magic-context.jsonc`）必须一致；`PROJECT-CARDS.md` 的 `source_roots` 是项目归属的**唯一权威来源**。
+- `cache/ontology/` 需同时存放 `magic-context` 运行时整套读取的 **11 个文件**：`SCHEMA.md`、`CATEGORIES.md`、`PROJECT-CARDS.md`、`PROJECT-RELATIONSHIPS.md`、`COVERAGE.md`、`ACCEPTANCE.md`、`GENERATION-PLAN.md`、`runtime-context.json`、`wiki-recall-planner.prompt.json`、`wiki-recall-plan.schema.json`、`wiki-recall-repair.txt`（缺一即检索失败；`WIKI_ONTOLOGY_FILES` 顺序写死在 `wiki-hybrid-planner.ts`）。
 - 增删项目或改项目边界，禁止手改三个层，必须经 `scripts/ontology-sync.ts` 联动：重算 `runtime-context.json` → 重建 Strata KV 槽 → 同步 L1。`--dry-run` 先行，改完复核 `ontology -- status`。
-- `magic-context` 如需 push，**绝不推 `origin`（上游）**，只能显式推 `fork g0-patched`。
+- `runtime-context.json` 的编译脚本已归本仓 `scripts/lib/build-wiki-runtime-context.ts`（原在 `magic-context`，那边留符号链接供其单测）；本体写完后 `ontology-sync.ts` 会自动在 `cache/` 纯本地 Git 打快照（`ontology/` 子目录）。
+- `/home/g0/magic-context/magic-context/assets/wiki/` 只是**冻结的测试样本**（供插件单测），不再存放生产本体；`magic-context` 若是代码仓改动，**绝不推 `origin`（上游）**，只能显式推 `fork g0-patched`。
 
 ### 3. L1 派生索引库与分片缓存
 
 - `target_index_path`（`wiki-search.db`）是线上现役库；`active_index_path`（`wiki-search-v2.db`）是冻结的切流前基线与回滚备份。两者都是本机运行时产物，不进仓库。
 - 分片缓存落在本目录 `cache/`（`cache_dir`），是内容寻址的 `.jsonl`，**每个文件含源文档正文原文**。父仓通过 `.gitignore` 的 `cache/` 完全忽略它，**绝不提交父仓、绝不打包进公开发布物**；它自带一个独立纯本地 Git 仓（`git -C cache`，**无 remote**）做本地快照与回滚，`write.lock` 等运行时文件在 `cache/.gitignore` 内。
-- `scripts/index.ts` 的 `sync` / `reset` / `upsert` / `seed-runs` 在写完分片后会自动调用 `snapshotLocalCacheRepo()`，只在 `cache/.git` 存在且 `shards/` 有变动时提交一条本地快照（干净则跳过、失败仅告警、**永不 push**）。
+- `scripts/index.ts` 的 `sync` / `reset` / `upsert` / `seed-runs` 在写完分片后会自动调用 `snapshotLocalCacheRepo()`，只在 `cache/.git` 存在且 `shards/` 有变动时提交一条本地快照（干净则跳过、失败仅告警、**永不 push**）；`ontology-sync.ts` 对 `cache/ontology/` 用同一函数（`subdir="ontology"`）。
 - **切勿在工作区根目录执行 `git clean -fdx`**：`-x` 会连被忽略的 `cache/` 一起删除（15 MB 切分成果）。同理，不要用 `git add -f cache` 强推父仓。
 - 任何 SQLite 写入都必须经 `scripts/index.ts`：临时副本事务内 `verifyIndexDb` 校验后原子替换（`PRAGMA journal_mode=DELETE` + `renameSync`），避免阻塞无 `busy_timeout` 的只读查询进程。
 

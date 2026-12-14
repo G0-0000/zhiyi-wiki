@@ -1,5 +1,13 @@
-import { describe, expect, test } from "bun:test";
-import { readFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -7,6 +15,7 @@ import {
   atomicWriteText,
   cleanProjectFromPolicy,
   countSourceRootMatches,
+  defaultSourceRootForProject,
   demoteInPolicy,
   findRelationshipReferences,
   loadPluginOntologyBridge,
@@ -15,10 +24,20 @@ import {
   promoteInPolicy,
   readText,
   removeCardSectionFromMarkdown,
+  renderProjectCardMarkdown,
+  scaffoldManagedProjectSource,
   setCardStatusInMarkdown,
 } from "./ontology";
 import { validatePolicy, loadPolicy } from "./policy";
-import { loadProjectCards, loadWorkspace, WORKSPACE_ROOT } from "./workspace";
+import {
+  getHeadCommit,
+  gitRun,
+  isDirty,
+  listMarkdownBlobs,
+  loadProjectCards,
+  loadWorkspace,
+  WORKSPACE_ROOT,
+} from "./workspace";
 
 const ws = loadWorkspace();
 const paths = ontologyPaths(ws);
@@ -273,6 +292,227 @@ describe("atomicWriteText", () => {
       expect(readdirSync(dir)).toEqual(["payload.md"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("defaultSourceRootForProject", () => {
+  test("maps each category to the existing Wiki directory convention", () => {
+    expect(defaultSourceRootForProject("agents", "antigravity")).toBe("agent/antigravity/");
+    expect(defaultSourceRootForProject("models", "qwen3")).toBe("models/qwen3/");
+    expect(defaultSourceRootForProject("inference", "vllm")).toBe("backend/vllm/");
+    expect(defaultSourceRootForProject("services", "gbrain")).toBe("infra/gbrain/");
+    expect(defaultSourceRootForProject("extensions", "pi-subagents")).toBe("plugin/pi-subagents/");
+  });
+
+  test("rejects unknown categories and unsafe project ids", () => {
+    expect(() => defaultSourceRootForProject("tooling", "x")).toThrow(/unknown category/);
+    for (const id of ["../x", "a/b", "Bad", "", "-x", ".hidden/"]) {
+      expect(() => defaultSourceRootForProject("agents", id)).toThrow(/invalid project id/);
+    }
+  });
+});
+
+describe("renderProjectCardMarkdown", () => {
+  test("renders a minimal candidate card that appends and projects cleanly", async () => {
+    const rendered = renderProjectCardMarkdown({
+      id: "fixture-rendered",
+      name: "Fixture Rendered",
+      category: "extensions",
+      summary: "Fixture Rendered is a test-only card rendered by the unit tests.",
+      source_roots: ["plugin/fixture-rendered/"],
+    });
+    expect(rendered).toContain("status: candidate");
+    expect(rendered).toContain("aliases: []");
+
+    const { updatedMarkdown, cardId } = appendCardSectionToMarkdown(cardsMarkdown, rendered);
+    expect(cardId).toBe("fixture-rendered");
+    const bridge = await loadPluginOntologyBridge(ws);
+    const context = bridge.buildRuntimeContextFromMarkdown(
+      readText(paths.categories),
+      updatedMarkdown,
+    );
+    bridge.validateRuntimeContext(context);
+    bridge.validateCounts(context, bridge.deriveExpectedCounts(updatedMarkdown));
+  });
+
+  test("round-trips quoting-sensitive scalars and nested terms", () => {
+    const rendered = renderProjectCardMarkdown({
+      id: "fixture-quoted",
+      name: "Fixture: Quoted",
+      category: "agents",
+      summary: 'Uses "double quotes", #hashes and 12 numeric: values',
+      aliases: ["true", "Fixture Alias"],
+      source_roots: ["agent/fixture-quoted/"],
+      representative_docs: ["agent/fixture-quoted/README.md"],
+      terms: [
+        {
+          name: "fixture_cmd",
+          kind: "command",
+          evidence: "agent/fixture-quoted/README.md:1",
+        },
+      ],
+      status: "verified",
+      evidence: { identity: ["agent/fixture-quoted/README.md:1"] },
+    });
+
+    const parsed = parseCardSections(rendered)[0]!;
+    expect(parsed.id).toBe("fixture-quoted");
+    expect(parsed.name).toBe("Fixture: Quoted");
+    expect(parsed.status).toBe("verified");
+    expect(parsed.termsCount).toBe(1);
+    expect(Bun.YAML.parse(rendered.split("```yaml\n")[1]!.split("\n```")[0]!)["summary"]).toBe(
+      'Uses "double quotes", #hashes and 12 numeric: values',
+    );
+  });
+
+  test("rejects an empty summary or missing roots", () => {
+    expect(() =>
+      renderProjectCardMarkdown({
+        id: "x",
+        name: "X",
+        category: "agents",
+        summary: "  ",
+        source_roots: ["agent/x/"],
+      }),
+    ).toThrow(/non-empty summary/);
+    expect(() =>
+      renderProjectCardMarkdown({
+        id: "x",
+        name: "X",
+        category: "agents",
+        summary: "fine",
+        source_roots: [],
+      }),
+    ).toThrow(/at least one source_root/);
+  });
+});
+
+describe("scaffoldManagedProjectSource", () => {
+  const tempRepos: string[] = [];
+
+  function initRepo(mode: "managed" | "external-readonly") {
+    const dir = mkdtempSync(join(tmpdir(), "scaffold-repo-"));
+    tempRepos.push(dir);
+    Bun.spawnSync(["git", "init", "-q", "-b", "main", dir]);
+    writeFileSync(join(dir, "seed.md"), "# seed\n", "utf8");
+    Bun.spawnSync(["git", "-C", dir, "add", "-A"]);
+    Bun.spawnSync([
+      "git",
+      "-C",
+      dir,
+      "-c",
+      "user.name=test",
+      "-c",
+      "user.email=test@local",
+      "commit",
+      "-q",
+      "-m",
+      "seed",
+    ]);
+    return { ...ws, source_repo: dir, source_mode: mode };
+  }
+
+  afterAll(() => {
+    for (const dir of tempRepos) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("refuses to touch an external-readonly source repo", () => {
+    const repo = initRepo("external-readonly");
+    expect(() =>
+      scaffoldManagedProjectSource(repo, {
+        projectId: "fixture",
+        name: "Fixture",
+        summary: "fixture",
+        rootDir: "agent/fixture/",
+        dryRun: true,
+      }),
+    ).toThrow(/refusing to mutate source files/);
+    expect(existsSync(join(repo.source_repo, "agent"))).toBe(false);
+  });
+
+  test("dry-run reports files without writing or committing", () => {
+    const repo = initRepo("managed");
+    const head = getHeadCommit(repo.source_repo);
+    const result = scaffoldManagedProjectSource(repo, {
+      projectId: "fixture",
+      name: "Fixture",
+      summary: "fixture",
+      rootDir: "agent/fixture",
+      dryRun: true,
+    });
+    expect(result.rootDir).toBe("agent/fixture/");
+    expect(result.files).toEqual(["agent/fixture/README.md"]);
+    expect(result.committed).toBe(false);
+    expect(existsSync(join(repo.source_repo, "agent", "fixture"))).toBe(false);
+    expect(getHeadCommit(repo.source_repo)).toBe(head);
+  });
+
+  test("imports only Markdown from --from, preserving subdirectories, and commits", () => {
+    const repo = initRepo("managed");
+    const source = mkdtempSync(join(tmpdir(), "scaffold-from-"));
+    tempRepos.push(source);
+    mkdirSync(join(source, "docs"));
+    writeFileSync(join(source, "README.md"), "# Fixture\n", "utf8");
+    writeFileSync(join(source, "docs", "usage.md"), "# Usage\n", "utf8");
+    writeFileSync(join(source, "ignored.txt"), "nope\n", "utf8");
+
+    const result = scaffoldManagedProjectSource(repo, {
+      projectId: "fixture",
+      name: "Fixture",
+      summary: "fixture",
+      rootDir: "agent/fixture/",
+      fromDir: source,
+    });
+
+    expect(result.files).toEqual(["agent/fixture/README.md", "agent/fixture/docs/usage.md"]);
+    expect(result.committed).toBe(true);
+    expect(existsSync(join(repo.source_repo, "agent/fixture/ignored.txt"))).toBe(false);
+    expect(listMarkdownBlobs(repo.source_repo).map((entry) => entry.path)).toEqual([
+      "agent/fixture/README.md",
+      "agent/fixture/docs/usage.md",
+      "seed.md",
+    ]);
+    expect(isDirty(repo.source_repo).dirty).toBe(false);
+    expect(
+      Buffer.from(gitRun(repo.source_repo, ["log", "-1", "--pretty=%s"])).toString("utf8").trim(),
+    ).toBe("wiki: add project fixture");
+  });
+
+  test("writes a starter README and refuses a non-empty target directory", () => {
+    const repo = initRepo("managed");
+    scaffoldManagedProjectSource(repo, {
+      projectId: "fixture",
+      name: "Fixture Project",
+      summary: "Fixture summary.",
+      rootDir: "agent/fixture/",
+    });
+    expect(readFileSync(join(repo.source_repo, "agent/fixture/README.md"), "utf8")).toBe(
+      "# Fixture Project\n\nFixture summary.\n",
+    );
+
+    expect(() =>
+      scaffoldManagedProjectSource(repo, {
+        projectId: "fixture",
+        name: "Fixture Project",
+        summary: "again",
+        rootDir: "agent/fixture/",
+      }),
+    ).toThrow(/refusing to overwrite non-empty directory/);
+  });
+
+  test("rejects roots that escape the source repo", () => {
+    const repo = initRepo("managed");
+    for (const rootDir of ["../outside/", "/abs/", "agent/../../outside/"]) {
+      expect(() =>
+        scaffoldManagedProjectSource(repo, {
+          projectId: "fixture",
+          name: "Fixture",
+          summary: "fixture",
+          rootDir,
+          dryRun: true,
+        }),
+      ).toThrow(/relative path inside source_repo|escapes source_repo/);
     }
   });
 });

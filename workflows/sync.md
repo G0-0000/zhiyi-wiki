@@ -2,6 +2,8 @@
 
 当 `/home/g0/wiki-sources` 有新文档提交、改删文档，或刚调整完 [policy.json](../policy.json) 后，按本流程同步派生 SQLite 索引。
 
+> **中间产物**：切分结果落在 `cache/shards/lumberchunker-v1/*.jsonl`（内容寻址、含源文档原文），由父仓 `.gitignore` 忽略、仅 `cache/.git`（纯本地、无 remote）跟踪；`sync` / `upsert` / `reset` / `seed-runs` 写完后会自动提交一条本地快照。索引库 `wiki-search.db` 不进任何 Git。要把某项目**永久**下线（删卡 + 排除路径），走 [project.md](./project.md)，不要只在本流程里 `remove`。
+
 ## 1. 先预览变化（纯只读）
 
 ```bash
