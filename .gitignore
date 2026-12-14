@@ -1,5 +1,10 @@
 plans/*.json
 plans/*.md
+
+# Local-only build artifacts: shard cache holds full source text.
+# Managed by its own nested local Git repo (no remote); never commit.
+cache/
+
 *.tmp
 .DS_Store
 node_modules/

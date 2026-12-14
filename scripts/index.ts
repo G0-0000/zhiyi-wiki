@@ -11,7 +11,9 @@ import {
   seedShardCacheFromDb,
   segmentBatch,
   shardCachePath,
+  snapshotLocalCacheRepo,
   SPLITTER_VERSION,
+  type CacheSnapshotResult,
   type ResplitSeedJob,
 } from "./lib/chunker";
 import {
@@ -163,6 +165,22 @@ function resolveTargetDbPath(ws: WorkspaceConfig, cli: ParsedCli, isWrite: boole
     }
   }
   return target;
+}
+
+/**
+ * Best-effort local-only snapshot of `cache/shards`. Never fatal: a broken or
+ * missing cache repo must not fail an index build that already succeeded.
+ */
+function trySnapshotCache(cacheDir: string, message: string): void {
+  try {
+    const res = snapshotLocalCacheRepo(cacheDir, message);
+    if (res.status === "committed") {
+      console.log(`Cache Snap: committed ${res.commit} (${res.changedFiles} file(s))`);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`Cache Snap: warning (non-fatal): ${msg}`);
+  }
 }
 
 interface SourceDocInput {
@@ -562,6 +580,11 @@ async function cmdReset(ws: WorkspaceConfig, cli: ParsedCli) {
     },
   });
 
+  trySnapshotCache(
+    ws.cache_dir,
+    `cache: reset ${head.slice(0, 12)} (segmented=${stats.segmentedDocs}, seeded=${stats.seededFromDbs})`,
+  );
+
   console.log("=== zhiyi-wiki index reset complete ===");
   console.log(`Target DB : ${targetPath}`);
   console.log(`DB Stats  : ${dbStats.docs} docs, ${dbStats.shards} shards, ${dbStats.vectors} vectors`);
@@ -667,6 +690,11 @@ async function cmdSync(ws: WorkspaceConfig, cli: ParsedCli) {
       });
     },
   });
+
+  trySnapshotCache(
+    ws.cache_dir,
+    `cache: sync ${head.slice(0, 12)} (segmented=${stats.segmentedDocs}, seeded=${stats.seededFromDbs})`,
+  );
 
   console.log("=== zhiyi-wiki index sync complete ===");
   console.log(`Target DB : ${targetPath}`);
@@ -825,6 +853,11 @@ async function cmdUpsert(ws: WorkspaceConfig, cli: ParsedCli) {
       });
     },
   });
+
+  trySnapshotCache(
+    ws.cache_dir,
+    `cache: upsert ${prepared.length} doc(s) (segmented=${stats.segmentedDocs})`,
+  );
 
   console.log("=== zhiyi-wiki index upsert complete ===");
   console.log(
@@ -1082,6 +1115,17 @@ async function cmdSeedRuns(ws: WorkspaceConfig, cli: ParsedCli) {
     }
   }
 
+  let cacheSnapshot: CacheSnapshotResult | null = null;
+  try {
+    cacheSnapshot = snapshotLocalCacheRepo(
+      ws.cache_dir,
+      `cache: seed-runs ${head.slice(0, 12)} (resplit=${resplit}, copied=${copied}, cached=${cached})`,
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`Cache Snap: warning (non-fatal): ${msg}`);
+  }
+
   const summary = {
     dryRun: false,
     commit: head,
@@ -1103,11 +1147,16 @@ async function cmdSeedRuns(ws: WorkspaceConfig, cli: ParsedCli) {
     maxTokensAfter,
     remainingUnmatchedDocs: unmatchedDocs.length,
     deferredMatchedByLimit: allMatchedJobs.length - matchedJobs.length,
+    cacheSnapshot,
   };
 
   if (cli.json) {
     console.log(JSON.stringify(summary, null, 2));
     return;
+  }
+
+  if (cacheSnapshot?.status === "committed") {
+    console.log(`Cache Snap  : committed ${cacheSnapshot.commit} (${cacheSnapshot.changedFiles} file(s))`);
   }
 
   console.log("=== zhiyi-wiki index seed-runs complete ===");

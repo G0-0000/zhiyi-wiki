@@ -2,9 +2,12 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
 
+export type SourceMode = "external-readonly" | "managed";
+
 export interface WorkspaceConfig {
   schemaVersion: 1;
   name: string;
+  source_mode: SourceMode;
   source_repo: string;
   ontology_dir: string;
   plugin_repo: string;
@@ -54,6 +57,25 @@ function assertNonEmptyAbs(value: unknown, field: string): string {
   return value;
 }
 
+function parseSourceMode(value: unknown): SourceMode {
+  if (value === undefined) return "external-readonly";
+  if (value === "external-readonly" || value === "managed") return value;
+  throw new Error('workspace.json: source_mode must be "external-readonly" or "managed"');
+}
+
+/**
+ * Guardrail for anything that writes into `source_repo`. Only `managed`
+ * workspaces own their source tree; `external-readonly` ones share it with
+ * other tooling (e.g. gbrain's auto-sync) and must never be mutated.
+ */
+export function assertWritableSourceRepo(ws: WorkspaceConfig): void {
+  if (ws.source_mode !== "managed") {
+    throw new Error(
+      `source_repo (${ws.source_repo}) is ${ws.source_mode}; refusing to mutate source files`,
+    );
+  }
+}
+
 export function loadWorkspace(rootDir = WORKSPACE_ROOT): WorkspaceConfig {
   const configPath = join(rootDir, "workspace.json");
   if (!existsSync(configPath)) {
@@ -76,6 +98,7 @@ export function loadWorkspace(rootDir = WORKSPACE_ROOT): WorkspaceConfig {
   const config: WorkspaceConfig = {
     schemaVersion: 1,
     name: raw.name,
+    source_mode: parseSourceMode(raw.source_mode),
     source_repo: assertNonEmptyAbs(raw.source_repo, "source_repo"),
     ontology_dir: assertNonEmptyAbs(raw.ontology_dir, "ontology_dir"),
     plugin_repo: assertNonEmptyAbs(raw.plugin_repo, "plugin_repo"),

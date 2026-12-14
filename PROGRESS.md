@@ -1,6 +1,6 @@
 # zhiyi-wiki Progress & Handoff
 
-> 最后更新：2026-12-14（M4 项目增删闭环完成 + `xx-YY` 语言标签修复 + 现役库收敛至 956 篇）
+> 最后更新：2026-12-14（M6 薄 Skill 入口 + `source_mode` 源仓写护栏上线；M4 项目增删闭环完成；现役库 956 篇）
 
 ## 1. 当前线上基线
 
@@ -13,7 +13,7 @@
   - 重建备份：`/home/g0/.local/share/cortexkit/magic-context/wiki-search.db.bak`
   - 配置备份：`~/.config/cortexkit/magic-context.jsonc.bak.20261212-150500`
   - 旧库备份：`/home/g0/.local/share/cortexkit/magic-context/wiki-search-v2.db`（404 篇 / 5,907 片 / 13 项目，原样保留）
-- **分片缓存**：`/home/g0/.local/share/cortexkit/magic-context/wiki-index-cache/shards/lumberchunker-v1/`（1,048 个内容寻址 `.jsonl` 文件）
+- **分片缓存**：`/home/g0/zhiyi-wiki/cache/shards/lumberchunker-v1/`（1,048 个内容寻址 `.jsonl` 文件，15 MB）——父仓 `.gitignore` 忽略，内部为独立纯本地 Git（无 remote）
 - **本地运行时服务**：
   - Strata `:8080`：`qwen3.8-flash-next-nvfp4`（slot `mc-wiki-ontology-pilot.bin`）
   - Embedding `:8084`：`qwen3-embedding-4b`（`n_ctx=4096`，`2560`-dim）
@@ -41,8 +41,12 @@
   - `scripts/lib/ontology.ts`：纯函数本体编辑器 —— `parseCardSections`（遇未闭合 YAML 围栏或撞到下一 `## ` 标题即报错）、`setCardStatusInMarkdown`（锚定行首 `^status:`，绝不触碰 `terms[].status` 的缩进行）、`appendCardSectionToMarkdown`（校验 `## 标题` + 单个 yaml 围栏 + 无重复 `id` + 非 `excluded`）、`findRelationshipReferences` / `removeCardSectionFromMarkdown`（`PROJECT-RELATIONSHIPS.md` 仍引用时拒绝删除）、`countSourceRootMatches`、`promoteInPolicy` / `demoteInPolicy` / `cleanProjectFromPolicy`（均经 `validatePolicy` 复验）、`atomicWriteText`（`randomUUID` 同级临时文件 + rename）、`loadPluginOntologyBridge`（动态导入插件自身的构建器与 `wiki-cache-health`，零重复实现 schema 解析或 Strata HTTP 调用，绝不读取或打印密钥）。
   - `scripts/ontology-sync.ts`（`bun run ontology -- ...`）：`status [--json]` 三层只读体检（L2 卡/term/投影漂移/空壳卡/`project_conflict`/候选卡文档量与去向/未覆盖目录 + Strata 槽健康 + L1 待办）、`promote <id> [--verify]`、`demote <id>`、`add-card --file <path>`、`remove-card <id> [--exclude-roots]`、`sync [--force-slot]`；每步支持 `--dry-run`，并自动串联 `index.ts sync`（`--backup` 除非 `--no-backup`）。
   - `workflows/project.md`：项目生命周期 `grill-me` 访谈剧本（Q1 操作类型 / Q2 候选升级方式（默认 `promoted_candidates`，0 重嵌且免刷槽）/ Q3 新卡字段契约 / Q4 删除时文档去向）。
+- **M6（项目级薄 Skill 入口 + `source_mode` 源仓写护栏）**：
+  - `.agents/skills/wiki-curator/SKILL.md`：项目级薄入口（状态体检 / 项目生命周期 / 增量同步 / 策略调整 / 脚本改造），由 Antigravity、Pi 等直接扫描本目录 `.agents/skills/*/SKILL.md` 自动发现，**不建任何全局软链**；正文一律指向 `workflows/*.md`，不复制规程以避免双份漂移。
+  - `workspace.json` 新增 `source_mode`（`external-readonly` | `managed`，缺省即 `external-readonly`，本机现为 `external-readonly`）；`scripts/lib/workspace.ts` 导出 `SourceMode`、`assertWritableSourceRepo()` 供源仓写路径把关，`ontology -- status` 会在 `Source repo` 行显示当前模式。
+  - 生产拓扑定稿（记录于 `AGENTS.md`）：**L0 源文档仓**与**本策展/编译工作区**为两个独立 Git 仓；L1 SQLite 库为本机构建产物不进仓库；分片缓存 `cache/` 归口本目录、被父仓 `.gitignore` 忽略，内部以独立纯本地 Git（无 remote）做本地快照，`index -- sync/reset/upsert/seed-runs` 写完后自动提交。
 - **当前测试基线**：
-  - `bun test` **54/54 通过**（新增 `scripts/lib/ontology.test.ts` 20 项、`classify.test.ts` 增至 22 项）
+  - `bun test` **59/59 通过**（新增 `scripts/lib/workspace.test.ts` 5 项：缺省 `external-readonly`、双模式解析、非法模式拒绝、`assertWritableSourceRepo` 放行/拦截）
   - `python3 -B -m unittest scripts/test_lumberchunker.py` **23/23 通过**
   - `magic-context` `bun test scripts/build-wiki-runtime-context.test.ts` **38/38 通过**，`tsc -p tsconfig.scripts.json` 无输出
 
@@ -53,8 +57,9 @@
 - **扩展点**：`wiki_shards` 可选扩展 `doc_type` / `doc_date` / `raw_source_path` 元数据，并在 `magic-context` 的 `wiki-hybrid-search.ts` 片段头标中展示文档类型与日期。
 - **计划产出**：`digests/` 模板规范、`workflows/digest.md`、增量入库支持。
 
-### M6：薄 Skill 入口与低频巡检（可选）
-- **目标**：在 `~/.pi/agent/skills/wiki-curator/SKILL.md` 提供薄包装入口，并按需支持低频检测 `/home/g0/wiki-sources` 相对 `source_commit` 的漂移提醒。
+### M6：薄 Skill 入口（已完成主体）与低频巡检（可选）
+- **已完成**：`.agents/skills/wiki-curator/SKILL.md` 项目级薄路由入口（本目录自动发现，无全局软链）；`workspace.json` 的 `source_mode` 与 `assertWritableSourceRepo()` 源仓写护栏；生产双仓拓扑（源文档仓 / 本工作区 / 不进 Git 的 L1 与分片缓存）已写入 `AGENTS.md`。
+- **剩余可选**：低频检测 `/home/g0/wiki-sources` 相对 `source_commit` 的漂移提醒；面向无现成 Wiki 用户的 `source init` / `managed` 模式源仓建目录与提交命令。
 
 ### M7：分片级语义与文字近似去重压缩（Shard-Level Dedup & Compression）
 - **目标**：找出**语义相近**（`wiki_embeddings` 2560 维向量余弦高相似）与**文字近似**（5-gram Shingle Jaccard / Containment）的分片簇，做去重与高密度压缩，减少近似内容重复占满检索结果与 Context Token。

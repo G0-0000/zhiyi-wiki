@@ -577,3 +577,82 @@ export async function resplitSeedBatch(
     rmSync(tempDir, { recursive: true, force: true });
   }
 }
+
+export type CacheSnapshotResult =
+  | { status: "skipped"; reason: "not-a-git-repo" }
+  | { status: "clean" }
+  | { status: "committed"; commit: string; changedFiles: number };
+
+function gitInCache(cacheDir: string, args: string[]): {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+} {
+  const result = Bun.spawnSync(["git", "--no-replace-objects", "-C", cacheDir, ...args], {
+    env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return {
+    exitCode: result.exitCode ?? 1,
+    stdout: Buffer.from(result.stdout).toString("utf8"),
+    stderr: Buffer.from(result.stderr).toString("utf8"),
+  };
+}
+
+/**
+ * Commit `cacheDir/shards` into the cache directory's own local-only Git repo.
+ *
+ * Only ever runs when `cacheDir/.git` exists directly (never lets git walk up
+ * into the public parent workspace repo), never pushes, and stages only
+ * `shards/` so transient files such as `write.lock` stay out of the history.
+ */
+export function snapshotLocalCacheRepo(
+  cacheDir: string,
+  message: string,
+): CacheSnapshotResult {
+  if (!existsSync(join(cacheDir, ".git"))) {
+    return { status: "skipped", reason: "not-a-git-repo" };
+  }
+  if (!existsSync(join(cacheDir, "shards"))) return { status: "clean" };
+
+  const dirty = gitInCache(cacheDir, ["status", "--porcelain", "--", "shards"]);
+  if (dirty.exitCode !== 0) {
+    throw new Error(`git status failed in ${cacheDir}: ${dirty.stderr.trim()}`);
+  }
+  const changedFiles = dirty.stdout.split("\n").filter((line) => line.trim() !== "").length;
+  if (changedFiles === 0) return { status: "clean" };
+
+  const added = gitInCache(cacheDir, ["add", "-A", "--", "shards"]);
+  if (added.exitCode !== 0) {
+    throw new Error(`git add failed in ${cacheDir}: ${added.stderr.trim()}`);
+  }
+
+  const identity: string[] = [];
+  if (!gitInCache(cacheDir, ["config", "user.name"]).stdout.trim()) {
+    identity.push("-c", "user.name=zhiyi-wiki");
+  }
+  if (!gitInCache(cacheDir, ["config", "user.email"]).stdout.trim()) {
+    identity.push("-c", "user.email=local@zhiyi-wiki");
+  }
+  const committed = gitInCache(cacheDir, [
+    ...identity,
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "-q",
+    "-m",
+    message,
+    "--",
+    "shards",
+  ]);
+  if (committed.exitCode !== 0) {
+    throw new Error(`git commit failed in ${cacheDir}: ${committed.stderr.trim()}`);
+  }
+
+  const head = gitInCache(cacheDir, ["rev-parse", "--short", "HEAD"]);
+  if (head.exitCode !== 0) {
+    throw new Error(`git rev-parse failed in ${cacheDir}: ${head.stderr.trim()}`);
+  }
+  return { status: "committed", commit: head.stdout.trim(), changedFiles };
+}

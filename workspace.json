@@ -2,10 +2,11 @@
   "schemaVersion": 1,
   "name": "zhiyi-wiki",
   "source_repo": "/home/g0/wiki-sources",
+  "source_mode": "external-readonly",
   "ontology_dir": "/home/g0/magic-context/magic-context/assets/wiki",
   "plugin_repo": "/home/g0/magic-context/magic-context",
   "active_index_path": "/home/g0/.local/share/cortexkit/magic-context/wiki-search-v2.db",
   "target_index_path": "/home/g0/.local/share/cortexkit/magic-context/wiki-search.db",
-  "cache_dir": "/home/g0/.local/share/cortexkit/magic-context/wiki-index-cache",
+  "cache_dir": "/home/g0/zhiyi-wiki/cache",
   "slot": "mc-wiki-ontology-pilot.bin"
 }

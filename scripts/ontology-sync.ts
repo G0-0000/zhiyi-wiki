@@ -251,6 +251,7 @@ async function cmdStatus(ws: WorkspaceConfig, cli: Cli): Promise<void> {
       JSON.stringify(
         {
           sourceRepo: ws.source_repo,
+          sourceMode: ws.source_mode,
           sourceHead: evaluation.head,
           ontology,
           slot: {
@@ -270,7 +271,7 @@ async function cmdStatus(ws: WorkspaceConfig, cli: Cli): Promise<void> {
   }
 
   console.log("=== zhiyi-wiki ontology status ===");
-  console.log(`Source repo : ${ws.source_repo} @ ${evaluation.head.slice(0, 12)}`);
+  console.log(`Source repo : ${ws.source_repo} @ ${evaluation.head.slice(0, 12)} [${ws.source_mode}]`);
   console.log("");
   console.log("-- L2 Ontology (assets/wiki) --");
   console.log(
